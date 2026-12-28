@@ -4,8 +4,6 @@ A [tinkerglass](https://tinkerglass.org) mod for DJI Goggles 3 that turns DJI's 
 
 Defogging runs the goggles' fan at high speed so the lenses stay clear. DJI has a switch for it in the menu, but it has to be turned on again after every start. This mod does that for you.
 
-> Not yet tested on goggles, only on a computer against a simulated DJI UI.
-
 | When the goggles start | |
 | --- | --- |
 | **Always on** (default) | defogging turns on at every start |
