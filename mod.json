@@ -6,7 +6,7 @@
   "name": "Defogger",
   "version": "0.1.0",
   "summary": "Turns DJI's defogging on by itself each time the goggles are switched on, or keeps it as you left it.",
-  "description": "DJI's goggle defogging runs the fan at high speed. This mod presses that same switch for you after the goggles start: always, or only if defogging was on when you last used them. Turn it off by hand and it stays off until the goggles are next switched on. The fan and its protection stay DJI's: the mod does not set speeds or temperatures. With defogging on, the fan is louder and the battery lasts a little less. Not yet tested on goggles.",
+  "description": "DJI's goggle defogging runs the fan at high speed. This mod presses that same switch for you after the goggles start: always, or only if defogging was on when you last used them. Turn it off by hand and it stays off until the goggles are next switched on. The fan and its protection stay DJI's: the mod does not set speeds or temperatures. With defogging on, the fan is louder and the battery lasts a little less.",
   "authors": [
     {
       "name": "capyplivl",
