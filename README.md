@@ -12,6 +12,8 @@ Defogging runs the goggles' fan at high speed so the lenses stay clear. DJI has 
 
 Choose it on the mod's page in the tinkerglass menu or in the web app. It applies at once, without a restart.
 
+**Off when taken off** (default: on): defogging turns off when you take the goggles off and on again when you put them back on, if it was on. If you turned it off by hand it stays off. The mod only uses DJI's defogging switch, so the fan still runs when DJI needs it for cooling.
+
 ## Good to know
 
 - Defogging turns on about five seconds after DJI's UI is up.

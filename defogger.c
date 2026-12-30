@@ -6,6 +6,9 @@
  * protection stay DJI's. The UI's thread does only that (sample()): Embedded Wizard objects may only be
  * touched there. A thread of ours decides (turn()), since it writes a file.
  *
+ * "auto_off" turns the switch off while the goggles are off the head and on again when they are back
+ * (away_step()). The head is DJI's own proximity property.
+ *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #ifndef _GNU_SOURCE
@@ -31,6 +34,8 @@ TG_MOD("defogger");
 #define HOLD_MS 2000            /* on for so long: it worked */
 #define CHANGE_MS 3000          /* a change must last before it is remembered */
 #define TRIES 3
+#define AWAY_MS 750             /* off the head for so long: the sensor flickers while they are handled */
+#define WORN_MS 250
 #define BOOT_ID "/proc/sys/kernel/random/boot_id"
 
 enum { ALWAYS, LAST, STOCK };
@@ -38,7 +43,9 @@ enum { ALWAYS, LAST, STOCK };
 static const tg_host *H;
 static int g_active;            /* the symbols are there: sample() may run */
 static int g_value = -1;        /* defogging: 0, 1, or -1 not known yet (written by the UI's thread) */
-static int g_press;             /* the UI's thread is to turn it on */
+static int g_away = -1;         /* off the head: 0, 1, or -1 not known (written by the UI's thread) */
+enum { PRESS_NONE, PRESS_ON, PRESS_OFF };
+static int g_press;             /* what the UI's thread is to do */
 static int g_reload = 1;
 
 static int64_t mono_ms(void) {
@@ -57,6 +64,8 @@ static struct {
     void *fan, *fan_class;
     int (*get)(void *);
     void (*set)(void *, int);
+    void *prox, *prox_class;    /* all three or none: without them only auto_off is missing */
+    int (*get_away)(void *);
 } U;
 
 static int has_osd(void *root) {
@@ -73,9 +82,14 @@ static void sample(void *root) {
     void *fan = U.auto_obj(U.fan, U.fan_class);
     if (!fan) return;
     int on = (U.get(fan) & 0xff) != 0;
-    if (__atomic_exchange_n(&g_press, 0, __ATOMIC_ACQ_REL) && !on) {
-        U.set(fan, 1);
+    const int press = __atomic_exchange_n(&g_press, PRESS_NONE, __ATOMIC_ACQ_REL);
+    if (press && on != (press == PRESS_ON)) {
+        U.set(fan, press == PRESS_ON);
         on = (U.get(fan) & 0xff) != 0;
+    }
+    if (U.get_away) {
+        void *prox = U.auto_obj(U.prox, U.prox_class);
+        __atomic_store_n(&g_away, prox ? (U.get_away(prox) & 0xff) != 0 : -1, __ATOMIC_RELEASE);
     }
     __atomic_store_n(&g_value, on, __ATOMIC_RELEASE);
 }
@@ -106,6 +120,10 @@ static int resolve(void) {
         TG_LOG(H, TG_WARN, "DJI's defogging switch was not found: doing nothing");
         return -1;
     }
+    U.prox = tg_sym("DeviceSYSModegProximity");
+    U.prox_class = tg_sym("__vmt_DeviceSYSModeProximity");
+    if (U.prox && U.prox_class) *(void **)&U.get_away = tg_sym("DeviceSYSModeProximity_OnGetAway");
+    if (!U.get_away) TG_LOG(H, TG_WARN, "DJI's head sensor was not found: defogging stays on off the head");
     __atomic_store_n(&g_active, 1, __ATOMIC_RELEASE);
     return 0;
 }
@@ -159,6 +177,15 @@ static int g_failed;            /* 1: it does not follow, 2: the UI went while w
 static int g_base;              /* the state that is remembered */
 static int64_t g_seen_at, g_pressed_at, g_on_at, g_changed_at;
 
+static int g_auto = 1;          /* the setting auto_off */
+enum { A_IDLE, A_OFF, A_RESTORE };
+static int g_held;              /* A_OFF: we turned it off, A_RESTORE: we are turning it on again */
+static int g_held_off;          /* the switch was seen off since we pressed it */
+static int g_held_tries, g_trusted;
+static int g_skip;              /* leave it alone until they are worn again */
+static int g_off_head;          /* g_away, once it has lasted */
+static int64_t g_held_at, g_away_at;
+
 static int mode_read(void) {
     char v[32];
     if (H->cfg_get(NULL, "mode", v, sizeof v) <= 0) return ALWAYS;
@@ -167,8 +194,15 @@ static int mode_read(void) {
 
 static void turn_on(void) { g_pending = 1; g_tries = 0; g_failed = 0; g_pressed_at = g_on_at = 0; }
 
+static int auto_read(void) {
+    char v[16];
+    if (H->cfg_get(NULL, "auto_off", v, sizeof v) <= 0) return 1;
+    return strcmp(v, "0") && strcmp(v, "false");
+}
+
 static void load(int64_t now) {
     int mode = mode_read(), first = g_mode < 0;
+    g_auto = auto_read();
     if (mode == g_mode) return;
     g_mode = mode;
     if (first) {
@@ -182,6 +216,7 @@ static void load(int64_t now) {
         } else if (want) turn_on();
         return;
     }
+    if (g_held) return;         /* it comes back as it was when they are worn */
     if (mode == ALWAYS) { state_store(g_base, 0); turn_on(); g_seen_at = g_seen_at ? now - START_MS : 0; }
     else { g_pending = 0; g_failed = 0; }
 }
@@ -230,6 +265,91 @@ static void step(int v, int64_t now) {
     finish(v, 0);
 }
 
+/* ---- off the head ------------------------------------------------------------ */
+
+static void press(int what, int64_t now) {
+    /* As for turn_on(): if a press takes the UI down, the next UI finds this and leaves the switch alone.
+     * Once it has worked, both ways, it is not written each time. */
+    if (!g_trusted && !g_held_tries) state_store(1, S.unfinished + 1);
+    g_held_tries++;
+    g_held_at = now;
+    __atomic_store_n(&g_press, what, __ATOMIC_RELEASE);
+}
+
+static void let_go(int v) {
+    g_held = A_IDLE;
+    g_held_tries = 0;
+    g_changed_at = 0;
+    g_base = v;
+    if (S.unfinished) state_store(1, 0);        /* it was on when we took it: that is what is remembered */
+}
+
+/* 1: the switch is ours for now, so step() must not take what we do for the user's wish */
+static int away_step(int v, int64_t now) {
+    const int raw = __atomic_load_n(&g_away, __ATOMIC_ACQUIRE);
+    if (raw < 0 || raw == g_off_head) g_away_at = 0;
+    else if (!g_away_at) g_away_at = now;
+    else if (now - g_away_at >= (raw ? AWAY_MS : WORN_MS)) {
+        g_off_head = raw;
+        g_away_at = 0;
+        g_skip = 0;
+    }
+    if (v < 0) return 0;
+    const int off_head = g_auto && g_off_head;
+
+    if (g_held == A_IDLE) {
+        if (!off_head || g_skip || g_failed == 2) return 0;
+        if (!g_seen_at) g_seen_at = now;
+        if (now - g_seen_at < START_MS) return 0;
+        if (!v) return g_pending && !g_tries;   /* started off the head: turned on once they are worn */
+        if (g_pending) return 0;                /* it is just being turned on: when that is done */
+        TG_LOG(H, TG_INFO, "off the head: defogging off");
+        state_store(1, S.unfinished);
+        g_held = A_OFF;
+        g_held_off = 0;
+        g_held_tries = 0;
+        press(PRESS_OFF, now);
+        return 1;
+    }
+    if (g_held == A_OFF) {
+        if (!v) {
+            g_held_off = 1;
+            if (S.unfinished && now - g_held_at >= HOLD_MS) state_store(1, 0);  /* the UI is still there: it worked */
+        }
+        if (!off_head) {
+            g_held = A_RESTORE;
+            g_held_tries = 0;
+        } else if (v && g_held_off) {           /* turned on by hand meanwhile */
+            g_skip = 1;
+            let_go(1);
+            return 0;
+        } else {
+            if (v && now - g_held_at >= FOLLOW_MS) {
+                if (g_held_tries < TRIES) press(PRESS_OFF, now);
+                else {
+                    TG_LOG(H, TG_WARN, "defogging does not turn off");
+                    g_skip = 1;
+                    let_go(1);
+                }
+            }
+            return 1;
+        }
+    }
+    if (v) {
+        if (g_held_off) g_trusted = 1;
+        TG_LOG(H, TG_INFO, "worn again: defogging on");
+        let_go(1);
+    } else if (!g_held_tries || now - g_held_at >= FOLLOW_MS) {
+        if (g_held_tries < TRIES) press(PRESS_ON, now);
+        else {
+            TG_LOG(H, TG_WARN, "defogging does not turn on again");
+            let_go(0);
+            g_failed = 1;
+        }
+    }
+    return 1;
+}
+
 static void status(int v) {
     static char last[400], path[512], self[64];
     char t[400];
@@ -238,7 +358,7 @@ static void status(int v) {
         tg_status_self(self, sizeof self);
     }
     const char *detail = g_failed == 2 ? "Not turned on: the UI stopped the last time" : g_failed ? "DJI's switch does not follow" :
-        g_pending ? "Turning on" : g_mode == ALWAYS ? "Turns on at every start" : g_mode == LAST ? "Remembers the last setting" : "As DJI does it";
+        g_held ? "Off while the goggles are off your head" : g_pending ? (g_off_head && g_auto ? "Turns on when you put them on" : "Turning on") : g_mode == ALWAYS ? "Turns on at every start" : g_mode == LAST ? "Remembers the last setting" : "As DJI does it";
     snprintf(t, sizeof t, "%stone=%s\nvalue=%s\ndetail=%s\n", self, g_failed ? "amber" : v > 0 ? "green" : "grey",
              v < 0 ? "Waiting" : v ? "On" : "Off", v < 0 ? "For DJI's UI" : detail);
     if (strcmp(t, last) && tg_status_store(path, t) == 0) snprintf(last, sizeof last, "%s", t);
@@ -247,7 +367,7 @@ static void status(int v) {
 static void turn(int64_t now) {
     if (__atomic_exchange_n(&g_reload, 0, __ATOMIC_ACQ_REL)) load(now);
     const int v = __atomic_load_n(&g_value, __ATOMIC_ACQUIRE);
-    step(v, now);
+    if (!away_step(v, now)) step(v, now);
     status(v);
 }
 
