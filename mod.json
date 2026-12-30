@@ -5,8 +5,8 @@
   "id": "defogger",
   "name": "Defogger",
   "version": "0.1.0",
-  "summary": "Turns DJI's defogging on by itself each time the goggles are switched on, or keeps it as you left it.",
-  "description": "DJI's goggle defogging runs the fan at high speed. This mod presses that same switch for you after the goggles start: always, or only if defogging was on when you last used them. Turn it off by hand and it stays off until the goggles are next switched on. The fan and its protection stay DJI's: the mod does not set speeds or temperatures. With defogging on, the fan is louder and the battery lasts a little less.",
+  "summary": "Turns DJI's defogging on after the goggles start, and off while they are off your head.",
+  "description": "DJI's goggle defogging runs the fan at high speed. This mod presses that same switch for you after the goggles start: always, or only if defogging was on when you last used them. Turn it off by hand and it stays off until the goggles are next switched on. The fan and its protection stay DJI's: the mod does not set speeds or temperatures. With defogging on, the fan is louder and the battery lasts a little less. With \"Off when taken off\" it also presses the switch off when you take the goggles off and on again when you put them back on, by DJI's own head sensor. Cooling is always DJI's: a fan that DJI needs keeps running.",
   "authors": [
     {
       "name": "capyplivl",
@@ -24,8 +24,9 @@
   "maturity": "beta",
   "default": false,
   "capabilities": [
-    "turns on DJI's own defogging switch (the fan at high speed) after the goggles start",
-    "reads whether defogging is on four times a second and remembers it in its data folder"
+    "turns DJI's own defogging switch (the fan at high speed) on after the goggles start",
+    "turns it off while the goggles are off your head and on again after",
+    "reads the switch and DJI's head sensor four times a second and remembers the switch in its data folder"
   ],
   "build": {
     "preload": {
@@ -46,6 +47,13 @@
       "default": "Always on",
       "live": true,
       "help": "Always on: defogging turns on at every start, and now. Last setting: as it was when you last used the goggles. Stock: as DJI does it."
+    },
+    "auto_off": {
+      "type": "bool",
+      "label": "Off when taken off",
+      "default": true,
+      "live": true,
+      "help": "Defogging turns off when you take the goggles off and on again when you put them on, if it was on. The fan still runs when DJI needs it for cooling."
     }
   },
   "home": {
